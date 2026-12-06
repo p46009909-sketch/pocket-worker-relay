@@ -1,0 +1,194 @@
+const directTextLimit = 2000;
+
+export function directControls(send,serverNow,readPreview) {
+  const panel=document.getElementById("direct"), controls=document.getElementById("screen-controls");
+  let rendered=null, pendingBody=null, locked=false, clearPreview=()=>{}, nextPreviewAt=0;
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)clearPreview();});
+  const text=(en,ko)=>document.documentElement.lang==="ko"?ko:en;
+  function button(label,fn,container=controls) {
+    const b=document.createElement("button");b.type="button";b.textContent=label;b.onclick=fn;container.append(b);return b;
+  }
+  function group(name) {
+    const box=document.createElement("fieldset"),label=document.createElement("legend");label.textContent=name;
+    box.append(label);controls.append(box);return box;
+  }
+  function entry(label,parent,max) {
+    const text=document.createElement("label"),input=document.createElement("textarea");
+    text.textContent=label;if(max!==undefined)input.maxLength=max;input.rows=2;text.append(input);parent.append(text);return input;
+  }
+  function bindPhoneText(input, countId, buttons, sendText) {
+    const counter=document.createElement("p");
+    counter.className="text-count";
+    counter.id=countId;
+    counter.setAttribute("role","status");
+    input.setAttribute("aria-describedby",countId);
+    input.parentElement.after(counter);
+    const format=new Intl.NumberFormat(document.documentElement.lang);
+    function update() {
+      const remaining=directTextLimit-input.value.length;
+      const count=format.format(Math.abs(remaining));
+      const limit=format.format(directTextLimit);
+      const over=remaining<0;
+      counter.textContent=over
+        ? text(`${count} over the ${limit}-character limit. Split the text before sending.`,`한 번에 보낼 수 있는 ${limit}자보다 ${count}자 많아요. 글을 나눠서 보내세요.`)
+        : text(`${count} of ${limit} characters remaining.`,`이번 전송에 ${limit}자 중 ${count}자 남았어요.`);
+      input.setAttribute("aria-invalid",String(over));
+      for(const b of buttons) {
+        b.toggleAttribute("data-over-limit",over);
+        b.disabled=locked || over;
+      }
+      return !over;
+    }
+    input.addEventListener("input",update);
+    for(const b of buttons) b.onclick=()=>{
+      if(locked || !update()) return;
+      if(!input.value.trim()) { input.focus(); return; }
+      sendText(input.value);
+    };
+    update();
+  }
+  return function render(job,app,busy,phone) {
+    locked=busy;
+    panel.hidden=!app && !phone;document.getElementById("shared-app").textContent=phone?text("Spare phone","공기계"):app||"";
+    const turn=job?.state==="RUNNING" && job.directTurn && (job.directTurn.expiresAt===null || Date.parse(job.directTurn.expiresAt)>serverNow())?job.directTurn:null;
+    if (pendingBody && (job?.commandId!==pendingBody.job || !["RUNNING","DEVICE_LOCKED"].includes(job.state) || job.check_last_action ||
+      turn && (!(turn.bodyInput || turn.pointText) || turn.currentApp!==pendingBody.app || turn.turnId!==pendingBody.turn &&
+        turn.retryBodyTurnId!==pendingBody.turn && turn.replacesTurnId!==pendingBody.turn))) pendingBody=null;
+    if (turn && pendingBody) pendingBody.turn=turn.turnId;
+    let hint=text("Open direct control to see the phone screen.","직접 제어를 열면 공기계 화면이 표시돼요.");
+    if(turn)hint="CURRENT_SCREEN · "+(turn.inApp ? turn.currentApp||app : text("Choose an app to open","열 앱을 선택하세요"));
+    else if(job)hint=job.display_status||text("Reading the phone screen…","공기계 화면을 읽고 있어요.");
+    if(job?.state==="DEVICE_LOCKED") hint+=" "+text("Wake and unlock the spare phone, then refresh its status.", "공기계 화면을 켜고 잠금을 해제한 뒤 상태를 새로고침하세요.");
+    if (turn?.inspectBodyTurnId && job.display_status) hint=job.display_status;
+    else if (job?.check_last_action) hint+=" "+text("Check the phone before repeating the last action. Its outcome is unknown.","직전 입력이나 클릭의 결과를 확인할 수 없어요. 다시 보내기 전에 공기계 화면을 확인하세요.");
+    document.getElementById("screen-state").textContent=hint;
+    const key=turn?turn.turnId+document.documentElement.lang:null;
+    if (rendered!==key) {
+      clearPreview();clearPreview=()=>{};
+      controls.replaceChildren();rendered=key;
+      if (turn) {
+        const act=action=>send(job.commandId,turn.turnId,action);
+        if(turn.inApp) {
+          const bodyInput=turn.bodyInput || turn.pointText;
+          let selectedPoint=null, pickBody=Boolean(turn.retryBodyTurnId), needsPoint=Boolean(turn.pointText), bodyHint=null, submitHere=null;
+          if(turn.pointer && readPreview) {
+            const box=group(text("Tap the phone screen","화면에서 직접 누르기"));
+            const hint=document.createElement("p"), img=document.createElement("img");
+            hint.setAttribute("role","status");box.append(hint);
+            img.className="touch-preview";img.alt=text("Current app on the spare phone","공기계에 열린 앱 화면");
+            const picture=document.createElement("div"), mark=document.createElement("span");
+            picture.className="touch-picture";mark.className="touch-mark";mark.hidden=true;mark.setAttribute("aria-hidden","true");
+            let preview=null, url=null, fetching=false, generation=0;
+            const instructions=()=>{hint.textContent=pickBody
+              ? (preview ? text("Click the first line in the picture, then type the post body below.","그림에서 본문 첫 줄을 누른 뒤 아래에서 본문을 입력하세요.")
+                : text("Use Choose post body position on this page to click the line yourself.","이 페이지에서 ‘본문 위치 선택’을 열고 그림 속 첫 줄을 직접 누르세요."))
+              : text("Click the spot you want to tap, including buttons missing from the list.","누를 위치를 그림에서 선택하세요. 목록에 없는 버튼도 누를 수 있어요.");};
+            const reset=()=>{
+              generation++;preview=null;selectedPoint=null;mark.hidden=true;if(submitHere)submitHere.hidden=true;
+              if(needsPoint && bodyHint)bodyHint.textContent=text("Choose the body line in the current picture.","현재 화면에서 본문을 넣을 줄을 선택하세요.");
+              if(url)URL.revokeObjectURL(url);url=null;img.hidden=true;img.removeAttribute("src");
+            };
+            clearPreview=reset;
+            const load=async()=>{
+              if(fetching||document.hidden)return;
+              reset();const current=generation;fetching=true;
+              hint.textContent=text("Reading the current app picture…","현재 앱 화면을 가져오고 있어요.");
+              try{
+                const valid=()=>rendered===key && current===generation && !document.hidden;
+                const request=async()=>{
+                  const wait=nextPreviewAt-performance.now();
+                  if(wait>0)await new Promise(resolve=>setTimeout(resolve,wait));
+                  if(!valid())return;
+                  nextPreviewAt=performance.now()+1550;
+                  return readPreview(job.commandId,turn.turnId);
+                };
+                let response;
+                try { response=await request(); }
+                catch(error) {
+                  if(error?.code!=="PREVIEW_BUSY" || !valid())throw error;
+                  nextPreviewAt=performance.now()+1550;
+                  response=await request();
+                }
+                if(!valid() || response?.turnId!==turn.turnId)return;
+                const bytes=Uint8Array.from(atob(response.jpeg),c=>c.charCodeAt(0));
+                url=URL.createObjectURL(new Blob([bytes],{type:"image/jpeg"}));
+                preview=response.previewId;img.src=url;img.hidden=false;instructions();
+              }catch(error){
+                if(current===generation) hint.textContent=error?.code==="DELEGATE_RATE_LIMIT" || error?.code==="DELEGATE_DAILY_REQUESTS" ? error.message :
+                  error?.code==="PREVIEW_BUSY" ? text("Wait a moment, then open the picture again.","잠시 뒤 현재 공기계 화면 보기를 다시 누르세요.") :
+                  text("The app picture is unavailable. Read the current screen and try again.","현재 앱 화면을 가져오지 못했어요. 화면을 다시 읽어 주세요.");
+              }
+              finally{fetching=false;}
+            };
+            button(text("View current phone screen","현재 공기계 화면 보기"),load,box);
+            if(bodyInput)button(text("Choose post body position","본문 위치 선택"),()=>{pickBody=true;needsPoint=true;instructions();if(!preview)load();},box);
+            button(text("Tap an app control","화면 항목 누르기"),()=>{pickBody=false;needsPoint=Boolean(turn.pointText);selectedPoint=null;mark.hidden=true;if(submitHere)submitHere.hidden=true;instructions();if(!preview)load();},box);
+            img.hidden=true;img.draggable=false;picture.append(img,mark);box.append(picture);
+            if(bodyInput){submitHere=button(text("Type body at selected position","선택한 위치에 본문 입력"),null,box);submitHere.hidden=true;}
+            img.onclick=e=>{
+              if(!preview||document.hidden||locked||rendered!==key)return;
+              const rect=img.getBoundingClientRect();
+              if(!rect.width||!rect.height)return;
+              const unit=n=>Math.min(9999,Math.max(0,Math.floor(n*10000)));
+              const point={previewId:preview,x:unit((e.clientX-rect.left)/rect.width),y:unit((e.clientY-rect.top)/rect.height)};
+              if(pickBody && bodyInput){
+                needsPoint=true;selectedPoint=point;mark.style.left=(point.x/99.99)+"%";mark.style.top=(point.y/99.99)+"%";mark.hidden=false;submitHere.hidden=false;
+                hint.textContent=text("Body position selected. Type body at selected position will send your text to this line.","본문 위치를 선택했어요. ‘선택한 위치에 본문 입력’을 누르면 표시한 줄에 글을 보냅니다.");
+                if(bodyHint)bodyHint.textContent=hint.textContent;
+              }else act({type:"POINTER_TAP",...point});
+            };
+            instructions();
+          }
+          if(turn.text.length) {
+            const lines=document.createElement("ul");
+            for(const line of turn.text){const item=document.createElement("li");item.textContent=line;lines.append(item);}
+            controls.append(lines);
+          }
+          const taps=turn.controls.filter(c=>c.kind==="tap");
+          if(taps.length) {
+            const box=group(text("Tap on phone","누를 항목"));
+            for(const c of taps) {
+              const label=taps.filter(other=>other.label===c.label).length>1 ? c.label+" ("+c.id+")" : c.label;
+              button(label,()=>act({type:"CLICK",nodeId:c.id}),box).dataset.nodeId=c.id;
+            }
+          }
+          for(const c of turn.controls.filter(c=>c.kind==="field")){
+            const box=group(text("Enter text on phone","텍스트 입력")),input=entry(c.label,box);
+            const submit=button(text("Type in "+c.label,c.label+" 입력"),null,box);
+            bindPhoneText(input,"field-count-"+c.id,[submit],value=>act({type:"TYPE",nodeId:c.id,text:value}));
+          }
+          if(bodyInput) {
+            const box=group(text("Enter text on phone","텍스트 입력"));
+            const input=entry(text("Post body","본문"),box);
+            input.rows=4;
+            if(pendingBody) input.value=pendingBody.text;
+            input.oninput=()=>{pendingBody=input.value?{job:job.commandId,turn:turn.turnId,app:turn.currentApp,text:input.value}:null;};
+            const hint=document.createElement("p");
+            hint.textContent=(turn.retryBodyTurnId || turn.inspectBodyTurnId) && job.display_status ? job.display_status : turn.pointText ? text("Choose the body line in the phone picture, then send your text.","공기계 그림에서 본문 줄을 선택한 뒤 입력하세요.") : text("Pocket Worker focuses the body and types at its cursor.","공기계가 본문에 커서를 놓고 그 위치에 입력해요.");
+            bodyHint=hint;box.append(hint);
+            const submit=button(text("Type in post body","본문 입력"),null,box);
+            bindPhoneText(input,"body-count",submitHere ? [submit,submitHere] : [submit],value=>{
+              if(needsPoint && !selectedPoint){hint.textContent=text("Choose the body line in the current picture.","현재 화면에서 본문을 넣을 줄을 선택하세요.");return;}
+              pendingBody={job:job.commandId,turn:turn.turnId,app:turn.currentApp,text:value};
+              act({type:turn.pointText?"TYPE_AT_POINT":"TYPE_BODY",text:value,...(selectedPoint||{})});
+            });
+          }
+          if(turn.enterKey)button(text("Send Enter / Go / Search","Enter · 이동 · 검색 보내기"),()=>act({type:"ENTER"}));
+          const nav=group(text("Navigate","화면 이동"));
+          for(const dir of ["UP","DOWN","LEFT","RIGHT"])button(text("Scroll "+dir.toLowerCase(),({UP:"위",DOWN:"아래",LEFT:"왼쪽",RIGHT:"오른쪽"})[dir]+"로 스크롤"),()=>act({type:"SCROLL",dir}),nav);
+          button(text("Go back","뒤로"),()=>act({type:"BACK"}),nav);
+          if(phone)button(text("Go Home","홈 화면"),()=>act({type:"HOME"}),nav);
+        }else if(!phone) button(text("Open shared app","공유된 앱 열기"),()=>act({type:"OPEN"}));
+        if(phone){
+          const box=group(text("Open another app","다른 앱 열기"));
+          for(const name of turn.apps||[])button(name,()=>act({type:"OPEN_APP",name}),box);
+          const input=entry(text("Installed app name","설치된 앱 이름"),box,80);
+          button(text("Open app","앱 열기"),()=>{if(input.value.trim())act({type:"OPEN_APP",name:input.value.trim()});},box);
+        }
+        button(text("Read phone screen again","현재 화면 다시 읽기"),()=>act({type:"REFRESH"}));
+        button(job.persistentDirect?text("Mark task complete","현재 작업 완료"):text("Finish direct control","직접 제어 완료"),()=>act({type:"DONE",result:job.persistentDirect?text("Task complete.","현재 작업을 마쳤어요."):text("Direct control finished.","직접 제어를 마쳤어요.")}));
+      }
+    }
+    for(const element of controls.querySelectorAll("button, textarea"))element.disabled=busy || element.hasAttribute("data-over-limit");
+  };
+}

@@ -1,0 +1,31 @@
+{
+  "name": "pocket-worker-relay",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "SETUP_CODE": {
+        "description": "Choose a private setup code of at least 20 characters using your password manager. Keep it for the first visit to your new relay. 첫 설정에 사용할 20자 이상의 비밀 코드를 입력하고 보관하세요."
+      }
+    }
+  },
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "test": "node --test test/*.test.js",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "jsqr": "1.4.0",
+    "miniflare": "4.20260504.0",
+    "wrangler": "4.88.0",
+    "ws": "8.18.0"
+  },
+  "dependencies": {
+    "qrcode-generator": "2.0.4"
+  }
+}

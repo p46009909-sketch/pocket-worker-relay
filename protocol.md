@@ -1,0 +1,111 @@
+# Relay 운영과 검증
+
+## 코드로 원래 폰 로그인
+
+`POST /device/pairings/{pairingId}/refresh`는 현재 공기계의 등록 비밀을 Bearer로 받는다. 중계 서버는 이전 코드·QR·대기 중인 확인 문구를 무효화하고 새 5분 초대를 같은 기기에 발급한다. 응답을 놓쳐 같은 요청을 재전송하면 같은 초대를 반환한다. 발급과 갱신은 IP당 분당 5회를 공유한다. `expiresAt`은 UTC 만료 시각이고 `expiresInMs`는 응답 시점의 남은 시간이다. 컨트롤러는 기기 시계 차이와 무관하게 서버가 확인한 상태를 사용한다.
+
+Android 컨트롤러는 브라우저 없이 `POST /controller/pairings/native/start`로 6자리 코드 또는 QR 티켓과 S256 챌린지를 보낸다. 공기계의 명시적 확인 전 `POST /controller/pairings/native/finish`는 202를 돌려준다. 같은 핸들과 비밀 검증값을 제시해야 해당 공기계 권한을 받는다. 화면이 보이는 동안만 10초 간격으로 확인하며, 핸들당 분당 12회가 상한이다.
+
+관리자 웹은 `/web/login`, Custom GPT와 선택적인 기존 Relay 계정 로그인은 `/oauth/authorize`를 사용한다. `POST /oauth/pair`로 유효한 코드 또는 QR 티켓을 제출하면 해당 흐름에만 확인 문구를 묶는다. `GET /oauth/pair/status`는 공기계가 자신의 페어링 비밀로 승인한 뒤에만 일회용 코드를 반환한다. 브라우저는 확인 화면이 보일 때만 10초마다 상태를 읽는다. 잘못된 코드, 중복 요청과 다른 기기의 접근은 제한된다. 기기마다 별도 소유자 범위를 사용한다. 같은 공기계의 추가 코드는 기존 기기 자격과 현재 등록을 확인해 같은 범위를 재사용한다. 운영자 키와 등록된 Identity 로그인도 지원한다.
+
+## 브라우저에서 자체 배포
+
+README의 배포 버튼은 `relay-server`를 독립 저장소로 복사한다. 이 폴더 안에 잠금 파일, Worker 자산, SQLite 클래스와 첫 마이그레이션이 들어 있다. 배포 창의 `SETUP_CODE`는 대시보드에서 보관하는 Secret이다. 첫 설정 때만 소유권 증명으로 입력한다. 이후에도 서명 키의 암호화와 관리자 비밀번호 검증에 사용하므로 이 값을 유지한다. 처음 방문하는 사람이 사이트 주소만으로 관리자를 선점할 수 없도록 한다.
+
+`GET /health`는 Relay와 초기 설정 상태만 반환한다. 최초 `GET /`은 `/setup`으로 이동한다. 최초 설정을 하나의 Registry에서 직렬화하고 비밀번호에 소금과 PBKDF2를 적용한다. 임의 생성한 서명 키는 AES-GCM으로 암호화해 SQLite에 저장한다. 이후 `GET /setup`과 `POST /setup`은 재시작해도 403이다. 기존 운영자 키로 구성한 배포에서도 재설정을 막는다. 관리자 인증은 Secure/HttpOnly 세션 쿠키를 사용한다.
+
+관리자 웹의 `POST /web/worker-invites`는 내 주소와 5분짜리 등록권이 든 QR을 생성한다. 비밀 부분은 URL 해시에 들어가며 QR은 이 Relay에서 직접 그린다. 공기계가 `POST /device/register`로 등록하면 다른 공기계의 재사용은 410이다. 응답이 소실되었을 때에는 동일한 공기계 검증값으로 재시도할 수 있다. 웹에서 여러 기기를 운영할 때 추가로 연결한 코드 기반 컨트롤러에는 지정한 한 대만 보인다.
+
+로컬 개발자는 `relay-server`에서 `npm ci`, `npm test`를 실행할 수 있다. 기존 `RELAY_SIGNING_KEY`·`OWNER_SETUP_KEY` 구성도 지원한다. 배포 전체 사용량 지표에는 선택적으로 `USAGE_ADMIN_KEY`를 설정한다. ChatGPT Custom Action을 추가할 때에는 Cloudflare 대시보드의 **Settings → Variables and Secrets**에 `GPT_CLIENT_ID`, `GPT_CLIENT_SECRET`를 설정하고 같은 자격을 GPT 편집기에 넣는다.
+
+`/setup/gpt` 페이지에서 소유자가 GPT 편집기에 표시된 콜백 URL을 등록한다. 최초 콜백은 `GPT_REDIRECT_URI` 환경값으로도 설정할 수 있다. HTTPS 주소의 호스트와 GPT 경로를 검증하고 등록된 정확한 URL만 허용한다. `/openapi.yaml`은 요청받은 배포 도메인에 맞춰 스펙을 반환한다.
+
+선택적으로 `OPENAI_IDENTITY_CLIENT_ID`와 해당하는 `OPENAI_IDENTITY_CLIENT_SECRET`을 설정한다. 등록할 웹 콜백은 `https://<relay>/oauth/callback`이다. 이 등록이 있어야 Relay의 로그인 페이지에 ChatGPT Identity가 표시된다. 공기계 자체의 플랜 모델 로그인은 별도의 공식 로컬 플로우다. [OpenAI 로그인 방식](https://developers.openai.com/siwc/quickstart)
+
+로컬 수동 개발 시에는 위 설정을 `.dev.vars`에 넣을 수 있다. `npm test`에는 계정·인터넷 배포·모델 키가 필요 없다. 의존성은 최초 `npm ci`에서 내려받는다.
+
+## 인증과 전달
+
+1. 공기계의 `POST /device/pairings` 응답에는 5분짜리 6자리 코드·QR 티켓과 Worker 전용 등록 비밀이 있다. 원래 폰이 `POST /controller/pairings/claim`으로 요청한 뒤 **공기계에서 같은 확인 문구를 대조하고 승인**해야 기기 토큰을 얻는다. 계정·IP 단위 속도 제한을 적용한다.
+2. 원래 폰과 Custom GPT는 `/oauth/authorize`와 `/oauth/token`을 사용한다. 기존 계정으로 로그인할 때에는 네이티브 클라이언트도 시스템 브라우저와 PKCE를 사용한다. 인증 코드는 90초, 한 번만 유효하고 OAuth 갱신 토큰은 교체한다. 기기 토큰과 Controller 토큰은 용도가 다르다.
+3. 공기계는 `/v1/worker/socket`, 원래 폰의 알림 서비스는 `/v1/controller/socket`으로 아웃바운드 WSS를 연다. 소유자마다 하나의 SQLite Object를 두고 기기별 태그로 소켓을 찾는다. 접속 시 발급 세대를 확인하고, 페어링 해제 시 기존 소켓과 기기 세대를 무효화한다. 재연결 시 세션 정보는 소켓 attachment와 SQLite에서 복원한다.
+4. HTTP `createCommand`는 온라인인 유휴 기기에만 작업을 접수한다. `(소유자, requestId)`가 같고 기기와 본문이 같으면 기존 작업 ID를 돌려준다. 이 보장은 작업의 24시간 보존 기간까지다. 기기별 활성 작업은 하나다. 일반 작업 기한은 15분이며, 베타 23에서 협상한 재사용 공기계 직접 제어 작업의 기한은 null이다.
+5. Worker는 순번이 있는 `REPORT`로 진행·질문·승인·완료를 보낸다. Relay는 SQL에 반영한 뒤 `ACK`를 보낸다. 재전송으로 동작별 승인이 추가되지 않는다. 승인 대기 중에는 Worker 보고만으로 `DONE`이나 `RUNNING`으로 건너뛸 수 없다. 원래 폰은 상태 WSS 또는 `getCommand`로 결과를 받는다.
+6. 승인은 소유자·기기·작업·단계·화면 ID·동작 해시·유효기한으로 범위를 한정한다. 금액·대상 등 화면 내용이 바뀌면 Worker가 실행 직전 재관찰에서 막는다. 연결이 끊긴 사이 실제 터치가 일어났는지 확정할 수 없으면 `OUTCOME_UNKNOWN`으로 끝내고 사람이 결과를 확인한다.
+
+## 무료 플랜에서 관리하는 값
+
+| 항목 | Cloudflare 무료 플랜 기준 | 이 구현의 처리 |
+| --- | --- | --- |
+| Workers HTTP 요청 | 100,000/일 | 웹 화면이 보이고 작업이 진행 중일 때만 주기적으로 조회한다. |
+| Durable Objects 요청 | 100,000/일 | 일반 명령은 소유자 Object 하나에서 처리한다. 수신 WebSocket 데이터 메시지의 과금 환산은 20:1이다. |
+| Durable Objects 실행 시간 | 13,000 GB-s/일 | `acceptWebSocket`와 휴면 이벤트 핸들러를 사용한다. 일반 `server.accept()`, 상시 타이머를 사용하지 않는다. |
+| SQLite 데이터 | 읽기 500만 행/일, 쓰기 10만 행/일, 계정 합계 5GB | 작업당 최근 전이 48건만 보관한다. 프레임은 24 KiB까지, 알람 1회에 최대 64개 작업을 처리한다. |
+
+Workers 한도와 Durable Objects 한도는 별도다. 계정에 배포된 다른 앱의 사용량도 영향을 준다. 실제 과금·할당량은 Cloudflare 대시보드에서 확인한다. [Workers 한도](https://developers.cloudflare.com/workers/platform/limits/) · [DO 무료 한도와 과금 방식](https://developers.cloudflare.com/durable-objects/platform/pricing/)
+
+**연결 유지.** 정적 텍스트 `ping`에는 `setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"))`가 응답한다. 앱 핸들러나 SQLite를 거치지 않는다. Android는 120초 간격 WebSocket 프로토콜 ping을 사용한다. 별도의 텍스트 heartbeat를 동시에 보내지 않는다. 재연결은 2초부터 최대 5분까지 지수 백오프와 지터를 사용하고, 안정적으로 60초 연결된 뒤에만 실패 횟수를 초기화한다. [Cloudflare 휴면 API](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)
+
+**조회.** 웹 대시보드는 화면이 보이고 작업이 `RUNNING` 또는 `PENDING_APPROVAL`일 때 2.5초 간격으로 조회한다. 대기 중이거나 탭을 숨기면 주기적인 조회를 멈추고, 탭으로 돌아오면 상태를 한 번 갱신한다. 브라우저 에이전트용 `/delegate` 페이지에서는 작업 상태를 수동으로 갱신한다. 429 응답에서는 `Retry-After`를 따른다.
+
+**보존.** SQLite에는 목표, 제한된 진행 요약·질문·승인 자료·결과와 전이 기록만 저장한다. 원본 이미지, UI 트리, 임의 JSON 필드는 거절한다. `due` 인덱스와 `alarm()`이 기한이 지난 활성 작업을 `EXPIRED`로 바꾼다. 종료·만료 시각에서 24시간이 지난 행을 삭제하면서 이력과 요청 중복 방지 기록도 함께 정리한다. 다음 정리 시각이 있으면 알람 하나를 예약한다. 활성 기기 등록 자체는 사용자가 페어링을 해제할 때까지 유지한다. [DO 알람](https://developers.cloudflare.com/durable-objects/api/alarms/)
+
+## UTC 일일 카운터
+
+원래 폰에서 **오늘 사용량 조회**를 누르거나 Controller Bearer로 `GET /v1/usage`를 호출한다. 전체 Relay 합계는 관리용 Bearer로 `GET /admin/usage`를 호출한다. `nextCursor`가 있으면 `?after=<cursor>`로 다음 페이지를 읽어 같은 `day`의 각 페이지 값을 더한다.
+
+| 필드 | 무엇을 세는가 |
+| --- | --- |
+| `daily_requests` | 계측 대상 HTTP 요청과 WebSocket 업그레이드. 내부 Object 호출, 정적 안내·스펙, 사용량 조회는 제외한다. |
+| `daily_sqlite_writes` | 처리 중 SQL 커서가 보고한 `rowsWritten`, 알람 설정, 카운터 행 저장. 조회 요청도 계측 행 쓰기 1회를 발생시킨다. |
+| `daily_gpt_calls` | 공기계가 ChatGPT 플랜·OpenAI Responses 호출 직전에 요청하고 Relay가 수락한 고유 `callId` 수. 같은 ID의 재전송은 한 번이다. Gemini, Custom GPT 자체 대화, 모델 토큰 수는 포함하지 않는다. 예약 직후 공기계 종료가 발생하면 실제 제공자 호출과 차이가 날 수 있다. |
+| `websocket_messages`, `alarm_invocations` | 앱의 WebSocket 메시지 핸들러에 도달한 프레임과 알람 실행 횟수. 통신·과금 진단 시 함께 본다. |
+
+날짜 경계는 UTC 00:00, 한국시간 09:00이다. 각 Object는 날짜와 카운터 행 하나를 유지한다. 새 날짜의 첫 조회부터 0으로 보이고 첫 이벤트에서 새 날짜 값이 저장된다. 자정에 모든 Object를 깨우는 cron이 필요 없다. 이 카운터는 앱이 관측한 사용량이다. Cloudflare 대시보드 수치에는 계정의 다른 서비스, 내부 RPC, 플랫폼 과금 환산 등이 반영된다.
+
+## 재현
+
+`npm test`가 실제 `wrangler dev --local` 프로세스를 띄운다. 테스트용 Object에 한해 종료 시각을 24시간 전으로 이동시킨 뒤 실제 알람의 삭제를 기다린다. 상태 확인에는 업무용 GET 대신 SQL 행을 직접 읽는 테스트 경로를 써서 조회 시 정리가 알람 시험을 대신하지 않도록 했다. 20회 ping 전후 동일한 카운터, 두 소유자의 격리, 중복 GPT 예약, 승인 전 완료 거절, UTC 날짜 경계도 검증한다. 로컬 런타임만으로 Cloudflare 운영 환경의 실제 청구 Duration을 측정할 수는 없다.
+
+## 웹 세션과 공용 상태
+
+승인 기한은 발행 후 최대 180초다. 만료 후 처음 도착한 승인에는 HTTP 410을 반환한다. 알람은 만료된 승인 카드를 제거하고 연결된 공기계로 취소 프레임을 보낸다. 웹은 RUNNING·PENDING_APPROVAL에서 업데이트가 2.5초간 없을 때 한 작업을 보완 조회한다. 그 외에는 푸시와 수동 갱신을 사용하고, 보이는 동안 대시보드를 최대 5분 간격으로 갱신한다. 브라우저가 숨겨지면 HTTP 조회와 소켓을 멈추며 복귀 때 한 번 갱신한다.
+
+정적 웹 인터페이스, manifest, Apple touch icon과 서비스 워커를 Cloudflare Worker의 assets에서 서빙한다. `/web/login`은 고정 콜백과 PKCE로 동작하고 서버는 Secure·HttpOnly 세션 쿠키를 발급한다. 상태 변경과 쿠키로 인증하는 WebSocket은 브라우저의 Origin을 확인한다. 앱 셸만 오프라인 캐시에 저장한다.
+
+`GET /status`는 Controller 소유자 범위이고 Android Worker는 기기 Bearer와 `X-Pocket-Role: worker`로 자신의 기기만 조회한다. `hibernating`은 마지막 업무 이벤트 이후 60초 이상 유휴인 열린 연결이다. 카운터와 다음 UTC 자정은 SQLite 날짜 슬롯에서 계산한다. 현재 요청 자체의 쓰기는 처리 종료 시 반영된다. 인증 요청·다른 프로젝트·정적 assets 등 계정 전체 사용량은 이 소유자 수치와 다를 수 있다. [응답 예시와 화면 계약](../docs/controller-design.ko.md)
+
+
+## 기기 코드와 웹 직접 제어
+
+`POST /web/pair`는 같은 출처의 폼에서 `digits`, QR의 선택적 `ticket`, `language`를 받는다. 현재 브라우저에 다른 기기 쿠키가 있어도 입력한 기기의 새 PKCE 흐름을 시작한다. 두 화면의 문구 확인이 끝나면 `/web/callback`에서 해당 기기에만 유효한 HttpOnly 쿠키를 발급하고 `/control`로 이동한다. 이 쿠키로 일반 작업 생성, 승인, 다른 기기 조회, 링크 발급은 할 수 없다.
+
+`GET /v1/direct-sessions`는 연결된 기기를 반환한다. `POST /v1/direct-sessions`에는 `deviceId`, `requestId`, `language`를 보낸다. 온라인 기기 한 대라면 웹이 세션을 자동으로 열거나 이어간다. 같은 경로 아래 `/{id}`는 현재 화면, `/{id}/actions`와 `/{id}/cancel`은 조작과 중지에 사용한다. 남아 있던 동일 경로의 답변·승인 대기 작업은 먼저 중지하고 공기계의 중지 응답 뒤에 새 화면을 연다. 이미 제어한 다른 사용자의 세션에는 들어갈 수 없다. 외부 페이지는 직접 제어 링크로만 인증한다. 개인 컨트롤러에 승인 카드를 발송하지 않으며, 일반 게시 버튼은 공기계에서 곧바로 누른다. 결제·인증 등 보호 대상에서는 실행을 멈춘다.
+
+## 기존 명령 API와 외부 AI 연결
+
+소유자가 **AI 연결 링크 복사**를 누르면 동일 출처의 관리자 세션에서 `POST /delegates/link`로 기기 한 대와 `controlScope: "phone"`, `operator: true`를 전달한다. 같은 기기의 기존 공기계 링크는 소유자가 정상 연결할 때 같은 URL로 전환된다. 단일 앱 공유는 `directApp`과 `reviewer`를 전달한다. 베타 12 공기계는 `X-Pocket-Operator: 1`을 선언한다. 해당 연결의 `COMMAND.operator`는 `true`다. Android가 현재 노드에서 확인한 일반 앱 동작은 직접 실행한다. 보호된 승인과 인증 질문은 소유자에게 전달한다. `operatorMayAnswer`가 표시된 중단 질문만 해당 에이전트 연결에서 답할 수 있다. 최초 요청은 201, 같은 범위의 재요청은 200과 동일한 무기한 연결 정보를 반환한다. 기존 연결을 지정하는 `linkId`가 더 이상 유효하지 않으면 410을 반환한다. 링크의 인증 정보는 URL 프래그먼트로만 전달된다. 공유 해제 또는 공기계 페어링 해제 후에는 해당 링크로 접근할 수 없다. 기간제 키트는 `POST /delegates`에서 `duration`으로 지정한다. 공기계가 인증된 WebSocket에서 `X-Pocket-Direct: 1`을 선언하면 단일 앱을 조작할 수 있다. 베타 11부터 공기계는 `X-Pocket-Phone-Control: 1`도 선언한다. 개인 컨트롤러 명령은 기본적으로 해당 기기에 연결한 브라우저 에이전트에 보낸다. `/delegate`의 `TASK_GOAL`에 원래 목표를 표시한다. `executor: "pickle"`은 기존 API에서 사용하는 값으로 브라우저 에이전트(Meta Muse, ChatGPT의 dot, 피클 등)의 조작자 연결이 필요하고 `executor: "worker"`는 공기계 모델을 쓴다. 공기계 모델 명령에는 호환 기기에서 `COMMAND.appSelection: "automatic"`을 붙인다. 명령 전용 Delegate는 요청에 지정된 앱 범위를 유지한다. 에이전트가 공기계를 직접 조작하는 작업은 `COMMAND.controlScope`가 `phone`이며 화면마다 `OPEN_APP`(설치 이름 `name`)과 앱 안에서 `HOME`을 추가 지원한다. 사용 가능한 앱 화면은 `currentApp`, 앱 선택 화면은 `apps`(최대 24개 이름)를 반환한다.
+
+`RUNNING` 보고의 `directTurn`에는 일회용 화면 ID, 버튼·입력칸 목록, 짧은 화면 문구와 앱이 열려 있는지가 들어간다. 서버는 보관 중인 화면을 해당 Delegate의 현재 작업에만 반환한다. `POST /jobs/{id}/actions`에 `{"turnId":"…","action":{"type":"CLICK","nodeId":"r.2"}}`를 보내면 서버가 최신 화면과 대상을 대조하고 공기계로 한 번만 전송한다. 같은 화면과 같은 동작의 재전송은 접수 확인만 반환한다. 다른 동작이나 오래된 화면은 409다. 작업 취소·종료·연결 단절·최대 180초의 화면 기한이 지나면 서버가 화면 목록을 지운다. 이미 선택한 화면은 즉시 지우며 입력 문자열 자체는 SQLite에 기록하지 않는다.
+
+베타 16부터 Android 13 이상의 공기계가 제목만 노출하는 글쓰기 화면을 확인하면 `directTurn.bodyInput: true`를 보낼 수 있다. 이때 공기계 직접 조작 세션에서 `{"type":"TYPE_BODY","text":"본문"}`을 선택할 수 있다. 공기계는 현재 앱과 글쓰기 화면을 다시 확인하고 제목과 구분되는 본문 키보드 연결에서 한 번만 입력한다. 서버는 해당 화면에서 제공하지 않은 본문 요청을 거절한다.
+
+베타 17 중계 서버는 공기계 조작자 명령에 `supportsBodyRetry: true`를 보낸다. 공기계가 본문을 보내기 전에 멈추면 다음 화면에 직전 `TYPE_BODY`의 `retryBodyTurnId`를 붙일 수 있다. 서버는 같은 작업의 실제 직전 본문 동작과 대조한다. 브라우저는 일치하는 화면에서만 같은 탭 메모리에 남은 문구를 입력칸에 복원한다. 재전송은 새 입력 요청이 있어야 한다.
+
+공기계는 조작 직전 최신 대상과 창을 다시 확인한다. 평범한 화면 변경은 외부 AI에 다음 화면으로 돌아온다. 공기계 전체 조작자에게 들어온 기존 `/jobs`·`/v1/commands` 요청도 같은 직접 제어 세션을 사용한다. 공기계 모델이나 명시적으로 설정한 한 앱 조작자의 기존 명령 연동에는 작업별 승인 담당자와 만료 검사를 적용한다. `reviewer`가 `delegate`이면 외부 AI가 자신이 시작한 작업의 승인과 질문에 응답한다. 실시간 영상 소켓은 개인 컨트롤러에서 사용한다. 직접 조작은 별도 모델 호출 없이 기존 기기당 동시 작업 1개, 스텝·시간·요청 한도를 사용한다.
+
+### On-demand pointer input
+
+Beta 18 negotiates `supportsPointer` for a paired phone operator. A running direct turn with `pointer: true` accepts `POST /v1/direct-sessions/{id}/preview` with its `turnId`. The response contains a short-lived `previewId` and a JPEG of the visible app region. Pixels pass through memory during this request. Each device permits one outstanding preview for up to 7.5 seconds.
+
+The controller sends `POINTER_TAP` with `previewId`, `x` and `y`. Coordinates from 0 to 9999 cover the displayed full-screen image. On beta 24 the phone dispatches one Android touch at that point, including surfaces absent from the advertised controls. It checks the foreground app and window, display rotation, bounds, protected targets and visibility. Layout landmarks and a coarse on-device image comparison tolerate animation. A different destination, covering window or expired receipt requires a fresh picture. Each picture is scoped to its originating turn and expires after 90 seconds. Selected-position typing (`TYPE_BODY` or `TYPE_AT_POINT`) separately verifies the intended editor. The Relay forwards the image transiently.
+
+When `supportsBodyInspection` is offered, the worker can report `inspectBodyTurnId` for the preceding in-flight body submission if Android could not confirm the insertion. The relay sets `check_last_action` and offers a new screen in the same session. The controller clears the submitted text. This turn cannot also carry `retryBodyTurnId`.
+
+### Direct session reconnection
+
+A worker advertising `X-Pocket-Resume: 1` can resume an authenticated direct session within the original job deadline, or until manual stop for a persistent session. The relay drops the old turn and picture receipt on disconnect, keeps the job ID, and sends `RESUME_DIRECT` with the original scope, sequence and step. A fresh turn replacing an unconsumed turn at the same step carries `replacesTurnId`. The browser can restore an unsent draft for the same job and app; the operator must choose a new picture position. A worker observes a new screen before accepting a new action. Submitted actions are never replayed. If delivery or execution was interrupted, `check_last_action` tells the operator to inspect the result first. `reconnecting` and `device_connection` are available from the direct session read endpoint. The owner can stop the session or revoke the link while the phone is offline.
+
+Beta 23 advertises `X-Pocket-Persistent: 1` and `X-Pocket-Editor: 1`. A reusable whole-phone operator session on a compatible worker has `persistentDirect: true`, `deadline: null` and `directTurn.expiresAt: null`. It has no 20-step cap. SQLite stores a zero due time for an active session without a timer. Stopped jobs retain the usual 24-hour cleanup. The web controller remembers the session in the current tab. A fresh preview receipt is required for each new turn, and an interrupted action is never resent.
+
+When a turn offers `pointText: true`, `TYPE_AT_POINT` accepts a current `previewId`, normalized `x` and `y`, and up to 2000 characters of text. When a turn offers `enterKey: true`, `{"type":"ENTER"}` invokes the focused editor’s Go, Search, Done or Next action, or inserts Enter in an ordinary multiline editor. Both capabilities are restricted to a paired whole-phone operator and rechecked on the phone.

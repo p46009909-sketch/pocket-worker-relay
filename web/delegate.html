@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="manifest" href="/manifest.json">
+<title>Pocket Worker · Direct control</title><link rel="stylesheet" href="/delegate.css"><script type="module" src="/delegate.js"></script>
+</head><body><main>
+<header><strong>Pocket Worker</strong><button id="lang" type="button">한국어</button></header>
+<h1 data-label="title">Direct control</h1>
+<form id="auth" hidden><label for="key">Delegate Access Token</label><input id="key" aria-label="Delegate Access Token" type="password" required autocomplete="off" spellcheck="false"><button data-label="connect">Connect</button></form>
+<section id="device-panel" hidden><label for="device" data-label="device">Spare phone</label><select id="device"></select></section>
+<p id="notice" role="status"></p>
+<section id="direct" aria-label="Direct Android controls" hidden><h2><span data-label="screen">Phone screen</span> · <span id="shared-app"></span></h2>
+<p id="screen-state" aria-live="polite"></p><div id="screen-controls"></div></section>
+<div class="buttons"><button id="start" type="button" data-label="start" hidden>Start direct control</button><button id="refresh" data-label="refresh" disabled>Refresh screen status</button><button id="cancel" data-label="stop" disabled>Stop direct control</button></div>
+<section aria-live="polite" aria-label="Session status"><dl>
+<dt>EXECUTION_MODE</dt><dd id="execution-mode">DIRECT_CONTROL</dd><dt>DEVICE_STATUS</dt><dd id="device-state">OFFLINE</dd>
+<dt>JOB_ID</dt><dd id="job-id">—</dd><dt>JOB_STATUS</dt><dd id="job-state">IDLE</dd>
+<dt>STEP_PROGRESS</dt><dd id="progress">0</dd><dt>CURRENT_ACTION</dt><dd id="action">—</dd><dt>FINAL_RESULT</dt><dd><pre id="result">—</pre></dd></dl></section>
+<details><summary data-label="timeline">Timeline</summary><ol id="history"></ol></details>
+<footer><a id="manage" href="/?manage=1" data-label="manage" hidden>Manage devices</a><a id="switch" href="/?pair=1" data-label="switch" hidden>Sign in with device code</a><button id="disconnect" data-label="disconnect" hidden>Disconnect</button></footer>
+</main></body></html>

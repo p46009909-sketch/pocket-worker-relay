@@ -1,0 +1,102 @@
+import { check, digest, fields, id, json, string } from "./common.js";
+
+export const sessionsPath="/v1/direct-sessions";
+export function sessionRoute(path,method) {
+  if(path===sessionsPath && ["GET","POST"].includes(method)) return {operation:method==="GET"?"devices":"open"};
+  const match=/^\/v1\/direct-sessions\/([0-9a-f-]{36})(?:\/(actions|cancel|preview))?$/.exec(path);
+  return match && method===(match[2]?"POST":"GET") ? {operation:match[2]||"read",id:id(match[1])} : null;
+}
+
+export const turnAvailable = (turn, now) => Boolean(turn && (turn.expiresAt === null || Date.parse(turn.expiresAt) > now));
+
+const nodeId = value => {
+  check(typeof value === "string" && /^r(?:\.\d{1,3}){0,25}$/.test(value),400,"INVALID_CONTROL");
+  return value;
+};
+
+export function readTurn(raw, now, deadline, phone=false, operator=false, editorTools=false) {
+  fields(raw,phone?["turnId","inApp","controls","text","currentApp","apps","bodyInput","retryBodyTurnId","inspectBodyTurnId","pointer","pointText","enterKey"]:["turnId","inApp","controls","text"]);
+  check(typeof raw.inApp==="boolean" && Array.isArray(raw.controls) && raw.controls.length<=32 &&
+    Array.isArray(raw.text) && raw.text.length<=8,400,"INVALID_TURN");
+  if (raw.pointer!==undefined) check(phone && operator && raw.inApp && raw.pointer===true,400,"INVALID_TURN");
+  if (raw.pointText!==undefined) check(editorTools && raw.pointer===true && raw.pointText===true,400,"INVALID_TURN");
+  if (raw.enterKey!==undefined) check(editorTools && phone && operator && raw.inApp && raw.enterKey===true,400,"INVALID_TURN");
+  if (raw.bodyInput!==undefined) check(phone && operator && raw.inApp && raw.bodyInput===true,400,"INVALID_TURN");
+  if (raw.retryBodyTurnId!==undefined) check(raw.bodyInput===true && id(raw.retryBodyTurnId)!==raw.turnId,400,"INVALID_TURN");
+  if (raw.inspectBodyTurnId!==undefined) check(raw.pointer===true && raw.retryBodyTurnId===undefined && id(raw.inspectBodyTurnId)!==raw.turnId,400,"INVALID_TURN");
+  const controls=raw.controls.map(c=>{
+    fields(c,["id","label","kind"]);
+    check(c.kind==="tap" || c.kind==="field",400,"INVALID_CONTROL");
+    return {id:nodeId(c.id),label:string(c.label,80),kind:c.kind};
+  });
+  check(new Set(controls.map(c=>c.id)).size===controls.length,400,"DUPLICATE_CONTROL");
+  const text=raw.text.map(line=>string(line,100));
+  check(raw.inApp || (!controls.length && !text.length),400,"APP_SCOPE");
+  if(phone)check(raw.inApp ? typeof raw.currentApp==="string" : raw.currentApp===undefined,400,"INVALID_TURN");
+  if(raw.apps!==undefined)check(phone && !raw.inApp && Array.isArray(raw.apps) && raw.apps.length<=24,400,"INVALID_TURN");
+  const apps=raw.apps?.map(name=>string(name,80));
+  return {turnId:id(raw.turnId),...(apps?{apps}:{}),inApp:raw.inApp,controls,text,...(raw.enterKey?{enterKey:true}:{}),...(raw.pointText?{pointText:true}:{}),...(raw.pointer?{pointer:true}:{}),...(raw.bodyInput?{bodyInput:true}:{}),...(raw.retryBodyTurnId?{retryBodyTurnId:raw.retryBodyTurnId}:{}),...(raw.inspectBodyTurnId?{inspectBodyTurnId:raw.inspectBodyTurnId}:{}),...(phone && raw.inApp?{currentApp:string(raw.currentApp,80)}:{}),expiresAt:deadline===null ? null : new Date(Math.min(now+180000,deadline)).toISOString()};
+}
+
+function readAction(input) {
+  const type=input?.type;
+  switch(type) {
+    case "CLICK": fields(input,["type","nodeId"]); return {type,nodeId:nodeId(input.nodeId)};
+    case "TYPE": fields(input,["type","nodeId","text"]); return {type,nodeId:nodeId(input.nodeId),text:string(input.text,2000)};
+    case "TYPE_AT_POINT":
+    case "POINTER_TAP":
+    case "TYPE_BODY": {
+      const body = type !== "POINTER_TAP";
+      if (type==="TYPE_BODY" && input.previewId === undefined) { fields(input,["type","text"]); return {type,text:string(input.text,2000)}; }
+      fields(input,body?["type","text","previewId","x","y"]:["type","previewId","x","y"]);
+      check([input.x,input.y].every(n=>Number.isInteger(n) && n>=0 && n<=9999),400,"INVALID_POINT");
+      return {type,previewId:id(input.previewId),x:input.x,y:input.y,...(body?{text:string(input.text,2000)}:{})};
+    }
+    case "SCROLL":
+      fields(input,["type","dir"]);check(["UP","DOWN","LEFT","RIGHT"].includes(input.dir),400,"INVALID_DIRECTION");return {type,dir:input.dir};
+    case "OPEN_APP": fields(input,["type","name"]);return {type,name:string(input.name,80).trim()};
+    case "ENTER": case "HOME": case "OPEN": case "BACK": case "REFRESH": fields(input,["type"]);return {type};
+    case "DONE": fields(input,["type","result"]);return {type,result:string(input.result,500)};
+    default: check(false,400,"INVALID_DIRECT_ACTION");
+  }
+}
+
+export async function submitAction(relay,job,data,now) {
+  fields(data,["turnId","action"]);
+  const turnId=id(data.turnId), action=readAction(data.action);
+  const actionHash=await digest(JSON.stringify(action));
+  const receipt=()=>json({commandId:job.id,turnId,accepted:true},202);
+  if (job.lastDirect?.turnId===turnId) {
+    check(job.lastDirect.hash===actionHash,409,"TURN_ALREADY_USED");
+    return receipt();
+  }
+  const turn=job.directTurn;
+  check(job.state==="RUNNING" && turn?.turnId===turnId && turnAvailable(turn,Math.max(now,Date.now())),409,"REFRESH_DIRECT_SCREEN");
+  const phone=job.controlScope==="phone";
+  if(action.type==="OPEN_APP" || action.type==="HOME")check(phone,403,"PHONE_SCOPE_REQUIRED");
+  if(action.type==="OPEN")check(!phone,403,"APP_SCOPE");
+  if (action.type==="OPEN") check(!turn.inApp,409,"APP_ALREADY_OPEN");
+  else if (action.type==="OPEN_APP") check(action.name.length>0 && !/[\u0000-\u001f\u007f]/u.test(action.name),400,"INVALID_APP");
+  else if (!["DONE","REFRESH"].includes(action.type)) check(turn.inApp,403,"APP_SCOPE");
+  if (action.previewId) check(phone && job.operator && turn.pointer && job.pointerReceipt?.id===action.previewId &&
+    job.pointerReceipt.turnId===turnId && now-job.pointerReceipt.at<90000,409,"REFRESH_DIRECT_SCREEN");
+  if (action.type==="TYPE_AT_POINT") check(phone && job.operator && turn.pointText===true,409,"CONTROL_NOT_OFFERED");
+  if (action.type==="ENTER") check(phone && job.operator && turn.enterKey===true,409,"CONTROL_NOT_OFFERED");
+  if (action.type==="TYPE_BODY") check(phone && job.operator && turn.bodyInput===true,409,"CONTROL_NOT_OFFERED");
+  if (action.nodeId) check(turn.controls.some(c=>c.id===action.nodeId && c.kind===(action.type==="TYPE"?"field":"tap")),409,"CONTROL_NOT_OFFERED");
+  const ws=relay.socket(job.deviceId);
+  const capabilities=ws?.deserializeAttachment();
+  check(capabilities?.direct===true && (!phone || capabilities.phoneControl===true) && (!job.operator || capabilities.operator===true),409,"DIRECT_WORKER_UNAVAILABLE");
+  job.lastDirect={turnId,hash:actionHash,...(["TYPE_BODY","TYPE_AT_POINT"].includes(action.type)?{bodyInput:true}:{})};
+  if (job.reviewer==="delegate") job.lastDirect.canRequestApproval=turn.inApp && ["CLICK","TYPE","SCROLL","BACK"].includes(action.type);
+  if (action.type!=="REFRESH") delete job.checkLastAction;
+  job.directInFlight=true;
+  delete job.directTurn;
+  relay.write(job);
+  try { ws.send(JSON.stringify({type:"DIRECT_ACTION",commandId:job.id,turnId,action})); }
+  catch {
+    await relay.disconnectDirect(job,Date.now(),capabilities.resumeDirect);
+    ws.close(1011,"delivery interrupted");check(false,409,"DIRECT_DELIVERY_INTERRUPTED");
+  }
+  return receipt();
+}

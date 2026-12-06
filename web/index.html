@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#102d2a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Pocket Worker">
+<title>Pocket Worker</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header><div class="bar"><a class="brand" href="/"><img src="/icon-192.png" alt="" width="38" height="38">Pocket Worker</a><nav><button id="lang" class="bare" lang="ko">한국어</button><button id="logout" class="bare" hidden data-t="logout"></button></nav></div></header>
+<main>
+<aside id="ios" hidden><span data-t="ios"></span><button id="dismiss" class="bare" data-t="dismiss"></button></aside>
+<div class="title"><div><p class="eyebrow" data-t="workspace"></p><h1 data-t="home"></h1></div><span id="live" class="chip" hidden></span></div>
+<p id="notice" role="status" aria-live="polite" hidden></p>
+<section id="login"><div class="loginmark" aria-hidden="true"><img src="/icon-192.png" alt="" width="48" height="48"></div><h2 data-t="connect"></h2><p data-t="codeIntro"></p>
+<form id="pairform" method="post" action="/web/pair"><label for="code" data-t="codeLabel"></label><input id="code" name="digits" inputmode="numeric" pattern="[0-9]{6}" maxlength="16" autocomplete="off" placeholder="000000" required><input type="hidden" id="pair-ticket" name="ticket"><input type="hidden" id="pair-language" name="language" value="en"><button data-t="codeLogin"></button></form>
+<button id="connection-test" class="bare" type="button" data-t="testAddress"></button><p id="connection-result" role="status"></p></section>
+<div id="desk" hidden>
+<div id="approvals" aria-live="polite"></div>
+<div class="grid"><div class="stack">
+<section><div class="head"><h2 data-t="workers"></h2><button id="refresh" class="bare" data-t="refresh"></button></div><div id="devices"></div>
+<div id="bridge" class="bridge-start" hidden>
+  <h3 id="bridge-title" data-t="quickPhone"></h3>
+  <p id="bridge-access" hidden><span data-t="ownerForKit"></span> <a id="bridge-login" href="/web/login" data-t="ownerSignIn"></a></p>
+  <form id="issue-delegate" aria-labelledby="bridge-title">
+    <p id="bridge-hint" class="muted"></p>
+    <div id="direct-grant" hidden><label for="bridge-app" data-t="sharedApp"></label><input id="bridge-app" maxlength="80" autocomplete="off"></div>
+    <details id="bridge-options"><summary data-t="kitOptions"></summary><div class="bridge-options">
+      <label for="bridge-mode" data-t="bridgeMode"></label><select id="bridge-mode"><option value="phone" selected data-t="modePhone"></option><option value="direct" data-t="modeDirect"></option></select>
+      <label for="ttl" data-t="duration"></label><select id="ttl"><option value="manual" selected data-t="untilRevoked"></option><option value="1h" data-t="oneHour"></option><option value="24h" data-t="oneDay"></option></select>
+    </div></details>
+    <button id="issue-key" type="submit" data-t="copyPickleLink"></button>
+  </form>
+  <p id="bridge-notice" role="status" aria-live="polite"></p>
+  <a id="bridge-update" href="https://github.com/Change03/pocket-worker/releases/download/v0.1.0-beta.26/pocket-worker-v0.1.0-beta.26.apk" data-t="phoneDownload" hidden></a>
+  <div id="kit-fallback" hidden><label for="manual-kit" data-t="copyManually"></label><textarea id="manual-kit" rows="4" readonly autocomplete="off" spellcheck="false"></textarea></div>
+  <details id="bridge-panel"><summary data-t="manageKits"></summary><div id="delegate-list"></div></details>
+</div>
+<div id="registration" hidden><h3 data-t="registerWorker"></h3><p data-t="scanWorker"></p><canvas id="worker-qr" hidden role="img" aria-label="Worker registration QR"></canvas><p id="invite-expiry" role="status"></p><button id="new-invite" type="button" data-t="newQr"></button></div>
+<a href="/?pair=1" data-t="codeLogin"></a></section>
+<section><h2 data-t="usage"></h2><p class="muted" data-t="scope"></p><div id="meters"></div><div class="metric"><span data-t="calls"></span><strong id="calls">—</strong></div><p id="reset" class="muted"></p></section>
+</div><div class="stack">
+<section><h2 data-t="directTitle"></h2><a class="button" id="open-direct" href="/control" data-t="openDirect"></a></section>
+<section><div class="head"><h2 data-t="mirrorTitle"></h2><button id="mirror-toggle" type="button" disabled data-t="mirrorWatch"></button></div><p id="mirror-status" class="muted" role="status" aria-live="polite" data-t="mirrorViewHint"></p><video id="mirror-video" aria-label="Live screen" data-mirror-video muted autoplay playsinline controls disablepictureinpicture hidden></video></section>
+<section><h2 data-t="timeline"></h2><div id="jobs" aria-live="polite"></div></section>
+</div></div>
+</div>
+</main><footer><span>Pocket Worker</span><a id="admin-login" href="/web/login" data-t="relayAdmin"></a><a href="https://github.com/Change03/pocket-worker" data-t="source"></a></footer>
+</body></html>

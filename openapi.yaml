@@ -1,0 +1,447 @@
+openapi: 3.1.0
+info:
+  title: Pocket Worker
+  version: 0.1.0
+  description: 페어링한 사용자의 공기계에 작업을 맡기고 상태·승인·결과를 조회하는 Controller API.
+servers:
+  - url: https://your-relay.example
+    description: 배포할 Relay의 HTTPS 주소로 교체
+paths:
+  /status:
+    get:
+      operationId: getDashboard
+      summary: Read paired worker activity, recent jobs and estimated daily free usage
+      security:
+        - relayOAuth: [devices.read, commands.read]
+      responses:
+        '200':
+          description: Owner-scoped counters, the next UTC midnight and recent device activity.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [day, server_time, reset_at_utc, seconds_until_reset, devices, jobs, daily_requests, daily_sqlite_writes, daily_gpt_calls, limits, estimated_percent]
+                properties:
+                  day: {type: string, format: date}
+                  scope: {type: string, enum: [owner]}
+                  server_time: {type: string, format: date-time}
+                  reset_at_utc: {type: string, format: date-time}
+                  seconds_until_reset: {type: integer, minimum: 0, maximum: 86400}
+                  daily_requests: {type: integer}
+                  daily_sqlite_writes: {type: integer}
+                  daily_gpt_calls: {type: integer}
+                  can_manage_delegates: {type: boolean, description: Whether this personal web session can issue external-agent keys.}
+                  limits: {type: object, properties: {daily_requests: {type: integer}, daily_sqlite_writes: {type: integer}}}
+                  estimated_percent: {type: object, properties: {daily_requests: {type: number}, daily_sqlite_writes: {type: number}}}
+                  devices:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        deviceId: {type: string, format: uuid}
+                        displayName: {type: string}
+                        connection: {type: string, enum: [online, hibernating, offline]}
+                        default_executor: {type: string, enum: [pickle, worker], description: The pickle value identifies the connected browser agent. The worker value identifies the AI on the spare phone.}
+                        supports_operator: {type: boolean, description: Connected worker supports the phone operator role.}
+                        supports_phone_control: {type: boolean, description: Whether this connected worker accepts direct control across installed apps.}
+                        supports_direct_control: {type: boolean, description: Whether the connected Android worker accepts direct actions.}
+                        last_activity_at: {type: [string, "null"], format: date-time}
+                  jobs: {type: array, items: {$ref: '#/components/schemas/CommandStatus'}}
+        default:
+          $ref: '#/components/responses/RelayError'
+  /v1/usage:
+    get:
+      operationId: getUsage
+      summary: 현재 UTC 날짜의 내 Relay 사용량 조회
+      security:
+        - relayOAuth: [commands.read]
+      responses:
+        '200':
+          description: 소유자 Object의 앱 카운터. Cloudflare 청구 수치는 대시보드에서 확인한다.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [day, daily_requests, daily_sqlite_writes, daily_gpt_calls, websocket_messages, alarm_invocations]
+                properties:
+                  day: { type: string, format: date }
+                  daily_requests: { type: integer, minimum: 0 }
+                  daily_sqlite_writes: { type: integer, minimum: 0 }
+                  daily_gpt_calls: { type: integer, minimum: 0 }
+                  websocket_messages: { type: integer, minimum: 0 }
+                  alarm_invocations: { type: integer, minimum: 0 }
+        default:
+          $ref: '#/components/responses/RelayError'
+  /v1/devices:
+    get:
+      operationId: listDevices
+      summary: 내 공기계 조회
+      security:
+        - relayOAuth: [devices.read]
+      responses:
+        '200':
+          description: 현재 소유자에게 연결된 기기
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [devices]
+                properties:
+                  devices:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Device'
+        default:
+          $ref: '#/components/responses/RelayError'
+  /v1/commands:
+    post:
+      operationId: createCommand
+      summary: 내 공기계에 명령 접수
+      description: 실행을 기다리지 않고 commandId를 반환한다. 전송을 재시도할 때는 최초 요청의 requestId를 재사용한다.
+      x-openai-isConsequential: true
+      security:
+        - relayOAuth: [commands.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [deviceId, requestId, goal]
+              properties:
+                deviceId:
+                  type: string
+                  format: uuid
+                executor: {type: string, enum: [auto, pickle, worker], default: auto, description: Auto routes goals to the connected browser agent when available. The pickle value requires an active agent connection.}
+                language: {type: string, enum: [en, ko], default: en, description: Use the user's preferred language for status and approvals.}
+                requestId:
+                  type: string
+                  format: uuid
+                  description: 이 명령을 처음 접수할 때 생성하는 재시도 식별자
+                goal:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+            example:
+              deviceId: 00112233-4455-4677-8899-aabbccddeeff
+              requestId: 11112222-3333-4444-8555-666677778888
+              goal: 네이버에서 내일 서울 날씨를 찾아줘
+      responses:
+        '202':
+          description: 접수한 작업. 같은 소유자의 같은 requestId와 본문에는 기존 commandId를 반환한다.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '409':
+          description: 신규 접수 시 기기가 오프라인 또는 사용 중이거나 기존 requestId의 본문이 다름
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        default:
+          $ref: '#/components/responses/RelayError'
+  /v1/commands/{commandId}:
+    get:
+      operationId: getCommand
+      summary: 작업 상태와 결과 조회
+      description: 현재 단계, 승인할 동작, 사용자 질문 또는 최종 결과를 읽는다. 승인과 질문은 해당 상태에서만 유효하다.
+      parameters:
+        - $ref: '#/components/parameters/CommandId'
+      security:
+        - relayOAuth: [commands.read]
+      responses:
+        '200':
+          description: 해당 소유자의 최신 작업 상태
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandStatus'
+              examples:
+                awaitingApproval:
+                  summary: 테스트 상품 구매 확정 전에 일시 정지한 예
+                  value:
+                    commandId: 53333333-1234-4321-8765-123456789abc
+                    deviceId: 00112233-4455-4677-8899-aabbccddeeff
+                    state: PENDING_APPROVAL
+                    step: 4
+                    summary: 구매 확정 버튼 앞에서 소유자의 결정을 기다립니다.
+                    updatedAt: '2026-12-05T00:00:00Z'
+                    pendingApproval:
+                      approvalId: 64444444-1234-4321-8765-123456789abc
+                      observationId: 75555555-1234-4321-8765-123456789abc
+                      actionDigest: aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffff0000000011111111
+                      summary: 쿠팡에서 예시 상품 1개를 12,000원에 구매 확정
+                      expiresAt: '2026-12-05T00:01:30Z'
+        default:
+          $ref: '#/components/responses/RelayError'
+  /v1/commands/{commandId}/approvals/{approvalId}:
+    post:
+      operationId: decideApproval
+      summary: 표시된 민감 동작 한 건을 승인하거나 거절
+      description: 사용자에게 대상과 효과를 보여준 뒤 명시적으로 받은 결정을 전달한다. 최근 getCommand의 observationId와 actionDigest를 그대로 보낸다.
+      x-openai-isConsequential: true
+      parameters:
+        - $ref: '#/components/parameters/CommandId'
+        - name: approvalId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      security:
+        - relayOAuth: [approvals.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision, observationId, actionDigest]
+              properties:
+                decision:
+                  type: string
+                  enum: [APPROVE, DENY]
+                observationId:
+                  type: string
+                  format: uuid
+                actionDigest:
+                  $ref: '#/components/schemas/ActionDigest'
+      responses:
+        '202':
+          description: 결정을 기록함. 동일 결정의 재전송은 동작을 추가로 허가하지 않는다.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '409':
+          $ref: '#/components/responses/StaleInteraction'
+        '410':
+          $ref: '#/components/responses/ExpiredInteraction'
+        default:
+          $ref: '#/components/responses/RelayError'
+  /v1/commands/{commandId}/questions/{questionId}:
+    post:
+      operationId: answerQuestion
+      summary: 공기계의 질문에 답변
+      description: ASK_USER에 대한 사용자의 답을 전달한다. 민감 동작의 승인은 decideApproval로만 처리한다.
+      x-openai-isConsequential: true
+      parameters:
+        - $ref: '#/components/parameters/CommandId'
+        - name: questionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      security:
+        - relayOAuth: [commands.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [answer]
+              properties:
+                answer:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+      responses:
+        '202':
+          description: 현재 질문에 대한 답을 기록함. 같은 질문과 답을 재전송해도 한 번만 반영한다.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '409':
+          $ref: '#/components/responses/StaleInteraction'
+        '410':
+          $ref: '#/components/responses/ExpiredInteraction'
+        default:
+          $ref: '#/components/responses/RelayError'
+  /v1/commands/{commandId}/cancel:
+    post:
+      operationId: cancelCommand
+      summary: 작업 취소 요청
+      description: 이후 동작을 중단하도록 요청한다. 종료한 작업은 기존 상태를 유지한다. 최종 상태는 getCommand로 확인한다.
+      x-openai-isConsequential: true
+      parameters:
+        - $ref: '#/components/parameters/CommandId'
+      security:
+        - relayOAuth: [commands.write]
+      responses:
+        '202':
+          description: 취소 요청을 수신함
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        default:
+          $ref: '#/components/responses/RelayError'
+components:
+  securitySchemes:
+    relayOAuth:
+      type: oauth2
+      description: 사용자별 Relay 액세스 토큰. 각 요청에서 scope와 기기·작업 소유권을 검증한다.
+      flows:
+        authorizationCode:
+          authorizationUrl: https://your-relay.example/oauth/authorize
+          tokenUrl: https://your-relay.example/oauth/token
+          scopes:
+            devices.read: 내 기기 조회
+            commands.write: 명령 접수·답변·취소
+            commands.read: 내 작업 상태·결과 조회
+            approvals.write: 내 작업의 민감 동작 승인·거절
+  parameters:
+    CommandId:
+      name: commandId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    RelayError:
+      description: 잘못된 입력(400), 유효하지 않은 인증(401), scope 부족(403), 내 리소스가 아님(404), 요청 제한(429) 또는 서버 오류
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    StaleInteraction:
+      description: 진행 상태·대상 화면이 바뀌었거나 이미 상충하는 결정을 기록함. 상태를 다시 조회한다.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ExpiredInteraction:
+      description: 응답 기한 만료. 기기에서 동작을 실행하지 않는다.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Device:
+      type: object
+      required: [deviceId, displayName, online]
+      properties:
+        deviceId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+          maxLength: 80
+        online:
+          type: boolean
+    Receipt:
+      type: object
+      required: [commandId]
+      properties:
+        commandId:
+          type: string
+          format: uuid
+    ActionDigest:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+      description: 공기계가 승인 대상과 인자로 계산한 SHA-256. 읽은 값을 그대로 반환한다.
+    Approval:
+      type: object
+      required: [approvalId, observationId, actionDigest, summary, expiresAt]
+      properties:
+        button_label: {type: string, maxLength: 120, description: Original label observed on the Android screen.}
+        approvalId:
+          type: string
+          format: uuid
+        observationId:
+          type: string
+          format: uuid
+        actionDigest:
+          $ref: '#/components/schemas/ActionDigest'
+        summary:
+          type: string
+          maxLength: 600
+          description: 사용자에게 보여 줄 앱·대상·예상 효과. 해당할 때 금액과 수신인을 포함한다.
+        expiresAt:
+          type: string
+          format: date-time
+    Question:
+      type: object
+      required: [questionId, prompt, expiresAt]
+      properties:
+        questionId:
+          type: string
+          format: uuid
+        prompt:
+          type: string
+          maxLength: 500
+        expiresAt:
+          type: string
+          format: date-time
+    CommandStatus:
+      type: object
+      required: [commandId, deviceId, state, step, summary, updatedAt]
+      properties:
+        operator: {type: boolean, description: The connected browser agent directly handles ordinary app interactions for this phone job.}
+        controlScope: {type: string, enum: [phone], description: Present for direct control across apps on one paired phone.}
+        reviewer: {type: string, enum: [owner, delegate], default: owner, description: Who handles approvals and questions. The delegate value applies when the owner explicitly delegates review for this direct session.}
+        goal: {type: string, maxLength: 2000}
+        display_status: {type: string, maxLength: 180}
+        language: {type: string, enum: [en, ko]}
+        history:
+          type: array
+          maxItems: 48
+          items:
+            type: object
+            properties:
+              step: {type: integer}
+              state: {type: string}
+              at: {type: integer, description: Unix milliseconds}
+              elapsed_ms: {type: integer}
+              display_status: {type: string, maxLength: 180}
+        commandId:
+          type: string
+          format: uuid
+        deviceId:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [QUEUED, RUNNING, PENDING_APPROVAL, PENDING_INPUT, REAUTH_REQUIRED, DEVICE_LOCKED, CANCEL_REQUESTED, DONE, FAILED, CANCELLED, EXPIRED, OUTCOME_UNKNOWN]
+        step:
+          type: integer
+          minimum: 0
+          description: Model jobs have up to 20 steps. A persistent direct session counts until stopped.
+        summary:
+          type: string
+          maxLength: 1000
+          description: 최신 진행 요약 또는 중단 이유
+        updatedAt:
+          type: string
+          format: date-time
+        pendingApproval:
+          $ref: '#/components/schemas/Approval'
+        pendingQuestion:
+          $ref: '#/components/schemas/Question'
+        result:
+          type: string
+          maxLength: 4000
+          description: 완료 시 사용자가 요청한 결과
+        retryAfterSeconds:
+          type: integer
+          minimum: 15
+          maximum: 60
+          description: 진행 중에만 제공하는 권장 조회 간격
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: 클라이언트가 분기할 수 있는 오류 코드
+        message:
+          type: string
+          maxLength: 500
